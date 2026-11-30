@@ -10,8 +10,18 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, env } from 'prisma/config';
+import { enforceLocalhostDatabaseUrl, isLoopbackHost } from './src/config/env.js';
 
 const backendRoot = dirname(fileURLToPath(import.meta.url));
+
+function isNonLocalhostDatabaseUrl(value) {
+  try {
+    const parsed = new URL(String(value).trim().replace(/^["']+|["']+$/g, ''));
+    return !isLoopbackHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
 
 function loadEnvFile(filePath) {
   if (!existsSync(filePath)) return;
@@ -21,7 +31,12 @@ function loadEnvFile(filePath) {
       const value = typeof rawValue === 'string' ? rawValue.trim() : '';
       if (!value) continue;
       const existing = process.env[key];
-      if (existing === undefined || existing.trim() === '') {
+      const shouldReplaceRemoteDbWithLocal =
+        key === 'DATABASE_URL' &&
+        existing &&
+        isNonLocalhostDatabaseUrl(existing) &&
+        !isNonLocalhostDatabaseUrl(value);
+      if (existing === undefined || existing.trim() === '' || shouldReplaceRemoteDbWithLocal) {
         process.env[key] = value;
       }
     }
@@ -62,6 +77,6 @@ export default defineConfig({
     path: 'migrations',
   },
   datasource: {
-    url: env('DATABASE_URL'),
+    url: enforceLocalhostDatabaseUrl(env('DATABASE_URL')),
   },
 });

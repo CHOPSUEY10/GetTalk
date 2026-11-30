@@ -664,5 +664,32 @@ func TestPurgeMisparsedTelemetryEventsPreservesValidEvents(t *testing.T) {
 	}
 }
 
+func TestValidateLocalhostDatabaseURLRejectsExternalPostgresHosts(t *testing.T) {
+	validURLs := []string{
+		"postgresql://telemetry_user:secret@127.0.0.1:5432/gettalk_security?sslmode=disable",
+		"postgres://telemetry_user:secret@localhost:5432/gettalk_security",
+		"postgresql://telemetry_user:secret@[::1]:5432/gettalk_security",
+		"postgresql:///gettalk_security?host=/var/run/postgresql",
+	}
+	for _, u := range validURLs {
+		if err := config.ValidateLocalhostDatabaseURL(u); err != nil {
+			t.Fatalf("expected localhost database URL %q to be valid, got error: %v", u, err)
+		}
+	}
+
+	externalURLs := []string{
+		"postgres://avnadmin:secret@pg-3d4d51fe-sughara76-85f6.c.aivencloud.com:20324/defaultdb?sslmode=require",
+		"postgresql://user:pass@192.168.1.20:5432/gettalk_security",
+		"postgresql://user:pass@10.0.0.12:5432/gettalk_security",
+		"postgresql://user:pass@db.supabase.co:5432/postgres",
+	}
+	for _, u := range externalURLs {
+		if err := config.ValidateLocalhostDatabaseURL(u); err == nil {
+			t.Fatalf("expected external database URL %q to be rejected, but it succeeded", u)
+		}
+	}
+}
+
+
 
 

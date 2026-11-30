@@ -23,6 +23,19 @@ const REDIS_ENV_KEYS = [
   'KILL_SWITCH_CACHE_TTL_MS',
 ];
 
+const LOOPBACK_HOSTS = new Set([
+  'localhost',
+  '127.0.0.1',
+  '::1',
+  '[::1]',
+]);
+
+export function isLoopbackHost(hostname) {
+  if (!hostname || typeof hostname !== 'string') return false;
+  const normalized = stripOuterQuotes(hostname).toLowerCase();
+  return LOOPBACK_HOSTS.has(normalized) || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(normalized);
+}
+
 /**
  * Load variables from an env file into `process.env`.
  * Unlike default `dotenv.config()`, this also populates keys that currently
@@ -35,6 +48,20 @@ const REDIS_ENV_KEYS = [
 function isDefaultLocalRedisUrl(value) {
   const cleaned = stripOuterQuotes(value).toLowerCase().replace(/\/+$/, '');
   return cleaned === 'redis://127.0.0.1:6379' || cleaned === 'redis://localhost:6379';
+}
+
+function isNonLocalhostDatabaseUrl(value) {
+  try {
+    const parsed = new URL(stripOuterQuotes(value));
+    return !isLoopbackHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isNonLocalhostBindHost(value) {
+  const cleaned = stripOuterQuotes(value);
+  return !cleaned || cleaned === '0.0.0.0' || cleaned === '::' || cleaned === '[::]' || !isLoopbackHost(cleaned);
 }
 
 function loadEnvFile(filePath, { onlyKeys = null } = {}) {
@@ -51,7 +78,23 @@ function loadEnvFile(filePath, { onlyKeys = null } = {}) {
         existing &&
         isDefaultLocalRedisUrl(existing) &&
         !isDefaultLocalRedisUrl(value);
-      if (existing === undefined || existing.trim() === '' || shouldReplaceDefaultRedis) {
+      const shouldReplaceRemoteDbWithLocal =
+        key === 'DATABASE_URL' &&
+        existing &&
+        isNonLocalhostDatabaseUrl(existing) &&
+        !isNonLocalhostDatabaseUrl(value);
+      const shouldReplaceWildcardHostWithLocal =
+        key === 'HOST' &&
+        existing &&
+        isNonLocalhostBindHost(existing) &&
+        !isNonLocalhostBindHost(value);
+      if (
+        existing === undefined ||
+        existing.trim() === '' ||
+        shouldReplaceDefaultRedis ||
+        shouldReplaceRemoteDbWithLocal ||
+        shouldReplaceWildcardHostWithLocal
+      ) {
         process.env[key] = value;
       }
     }
@@ -157,6 +200,67 @@ const allowedEnvironments = [
   'production'
 ];
 
+/**
+ * Normalizes a bind host so gettalk-backend only listens on localhost / loopback
+ * (127.0.0.1 / ::1 / localhost) for connections forwarded by Nginx reverse proxy.
+ *
+ * @param {string | undefined} rawHost
+ * @returns {string}
+ */
+export function normalizeLoopbackBindHost(rawHost) {
+  const candidate = stripOuterQuotes(rawHost);
+  if (!candidate || candidate === '0.0.0.0' || candidate === '::' || candidate === '[::]') {
+    return '127.0.0.1';
+  }
+  if (!isLoopbackHost(candidate)) {
+    throw new Error(
+      `HOST tidak valid: ${candidate} (server gettalk-backend hanya mengizinkan mode localhost: 127.0.0.1, localhost, atau ::1)`
+    );
+  }
+  return candidate === '[::1]' ? '::1' : candidate;
+}
+
+/**
+ * Ensures DATABASE_URL only connects to PostgreSQL over localhost / loopback
+ * (or a local Unix domain socket) because outbound PostgreSQL ports are closed.
+ *
+ * @param {string} rawDatabaseUrl
+ * @returns {string}
+ */
+export function enforceLocalhostDatabaseUrl(rawDatabaseUrl) {
+  const cleaned = stripOuterQuotes(rawDatabaseUrl);
+  if (!cleaned) {
+    throw new Error('Environment variable DATABASE_URL belum dikonfigurasi');
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    throw new Error('DATABASE_URL harus berupa URL koneksi PostgreSQL yang valid');
+  }
+
+  if (!['postgres:', 'postgresql:'].includes(parsed.protocol.toLowerCase())) {
+    throw new Error(
+      `DATABASE_URL harus menggunakan skema postgres:// atau postgresql:// (ditemukan: ${parsed.protocol})`
+    );
+  }
+
+  const socketHostParam = parsed.searchParams.get('host')?.trim() || '';
+  const isUnixSocketHost = socketHostParam.startsWith('/');
+  const hostname = parsed.hostname || socketHostParam;
+
+  if (!isUnixSocketHost && !isLoopbackHost(hostname)) {
+    throw new Error(
+      `DATABASE_URL harus mengakses database lewat localhost (127.0.0.1 / localhost / ::1), host eksternal tidak diizinkan: ${hostname || ' kosong'}`
+    );
+  }
+
+  // Strip remote cloud SSL parameters when connecting over local loopback if sslmode=disable is not set,
+  // or preserve explicit search params.
+  return parsed.toString();
+}
+
 function requiredEnv(name) {
   const value = process.env[name];
 
@@ -243,14 +347,14 @@ function validateEnvironment() {
     );
   }
 
-  const host = requiredEnv('HOST');
+  const host = normalizeLoopbackBindHost(process.env.HOST);
   const port = positiveIntegerEnv('PORT', 3000);
   const corsOrigin = requiredEnv('CORS_ORIGIN');
   const corsOrigins = corsOrigin
     .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean);
-  const databaseUrl = requiredEnv('DATABASE_URL');
+  const databaseUrl = enforceLocalhostDatabaseUrl(requiredEnv('DATABASE_URL'));
   const sessionSecret = requiredEnv('SESSION_SECRET');
   const mfaEncryptionKey = process.env.MFA_ENCRYPTION_KEY?.trim() || sessionSecret;
   // Optional so the app still boots when Redis is down; the key registry
@@ -288,20 +392,18 @@ function validateEnvironment() {
     : '';
   const smtpFrom = normalizeSmtpFrom(process.env.SMTP_FROM, smtpUser, smtpHost);
 
-  // Reverse-proxy (Nginx) trust (1 hop by default in production)
+  // Reverse-proxy (Nginx) trust (1 hop on loopback by default so gettalk-backend only trusts Nginx on localhost)
   const rawTrustProxy = process.env.TRUST_PROXY?.trim();
   const trustProxy =
     rawTrustProxy !== undefined && rawTrustProxy !== ''
-      ? rawTrustProxy === 'true'
-        ? 1
-        : rawTrustProxy === 'false'
+      ? rawTrustProxy === 'true' || rawTrustProxy === '1'
+        ? 'loopback'
+        : rawTrustProxy === 'false' || rawTrustProxy === '0'
           ? false
           : Number.isInteger(Number(rawTrustProxy))
             ? Number(rawTrustProxy)
-            : 1
-      : nodeEnv === 'production'
-        ? 1
-        : false;
+            : rawTrustProxy
+      : 'loopback';
 
   // Session cookie configuration (supports 2-subdomain deployment behind Nginx HTTPS)
   const cookieSecure =

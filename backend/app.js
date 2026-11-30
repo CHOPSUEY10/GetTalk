@@ -9,6 +9,7 @@ import { notFoundHandler } from './src/middleware/not-found.middleware.js';
 import { errorHandler } from './src/middleware/error.middleware.js';
 import { securityHeaders } from './src/middleware/security-headers.middleware.js';
 import { killSwitchMiddleware } from './src/middleware/kill-switch.middleware.js';
+import { localhostOnlyMiddleware } from './src/middleware/localhost-only.middleware.js';
 
 const app = express();
 
@@ -16,6 +17,7 @@ app.disable('x-powered-by');
 if (env.trustProxy) {
   app.set('trust proxy', env.trustProxy);
 }
+app.use(localhostOnlyMiddleware);
 app.use(securityHeaders);
 app.use(corsMiddleware);
 

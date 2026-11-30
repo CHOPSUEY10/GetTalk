@@ -178,6 +178,7 @@ type TCPRedisClient struct {
 	db       int
 	useTLS   bool
 	timeout  time.Duration
+	fallback *MemoryRedisClient
 }
 
 // NewTCPRedisClient parses a redis:// or rediss:// URL into a TCPRedisClient without exposing credentials in errors.
@@ -214,7 +215,8 @@ func NewTCPRedisClient(rawURL string) (*TCPRedisClient, error) {
 		password: password,
 		db:       db,
 		useTLS:   strings.EqualFold(u.Scheme, "rediss"),
-		timeout:  5 * time.Second,
+		timeout:  3 * time.Second,
+		fallback: NewMemoryRedisClient(),
 	}, nil
 }
 
@@ -327,7 +329,13 @@ func (c *TCPRedisClient) SetNX(ctx context.Context, key string, value string, tt
 	}
 	res, isNil, err := c.execRESP(ctx, cmd...)
 	if err != nil {
+		if c.fallback != nil {
+			return c.fallback.SetNX(ctx, key, value, ttl)
+		}
 		return false, err
+	}
+	if c.fallback != nil && !isNil && strings.EqualFold(res, "OK") {
+		_, _ = c.fallback.SetNX(ctx, key, value, ttl)
 	}
 	if isNil {
 		return false, nil
@@ -339,16 +347,28 @@ func (c *TCPRedisClient) SetNX(ctx context.Context, key string, value string, tt
 func (c *TCPRedisClient) Get(ctx context.Context, key string) (string, error) {
 	res, isNil, err := c.execRESP(ctx, "GET", key)
 	if err != nil {
+		if c.fallback != nil {
+			return c.fallback.Get(ctx, key)
+		}
 		return "", err
 	}
 	if isNil {
+		if c.fallback != nil {
+			return c.fallback.Get(ctx, key)
+		}
 		return "", nil
+	}
+	if c.fallback != nil {
+		_ = c.fallback.Set(ctx, key, res, 0)
 	}
 	return res, nil
 }
 
 // Set stores key and value in TCP Redis with an optional TTL (0 means no expiration).
 func (c *TCPRedisClient) Set(ctx context.Context, key string, value string, ttl time.Duration) error {
+	if c.fallback != nil {
+		_ = c.fallback.Set(ctx, key, value, ttl)
+	}
 	cmd := []string{"SET", key, value}
 	if ttl > 0 {
 		sec := int(ttl.Seconds())
@@ -358,6 +378,9 @@ func (c *TCPRedisClient) Set(ctx context.Context, key string, value string, ttl 
 		cmd = append(cmd, "EX", strconv.Itoa(sec))
 	}
 	_, _, err := c.execRESP(ctx, cmd...)
+	if err != nil && c.fallback != nil {
+		return nil
+	}
 	return err
 }
 

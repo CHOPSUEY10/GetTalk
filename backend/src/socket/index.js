@@ -1,5 +1,10 @@
 import { Server } from 'socket.io';
-import { socketKillSwitch, socketAuth, socketConnectionLimit } from './middleware.js';
+import {
+  socketLocalhostOnly,
+  socketKillSwitch,
+  socketAuth,
+  socketConnectionLimit,
+} from './middleware.js';
 import { registerHandlers } from './handlers.js';
 import * as rooms from './rooms.js';
 import {
@@ -52,6 +57,9 @@ export function createSocketServer(httpServer, env) {
     pingInterval: 15_000,
     pingTimeout: 10_000,
   });
+
+  // Only accept WebSocket / Engine.IO connections forwarded via local loopback (Nginx reverse proxy)
+  io.use(socketLocalhostOnly);
 
   // Reject new WebSocket connections immediately if Chat Server Kill Switch is engaged
   io.use(socketKillSwitch);
