@@ -37,7 +37,34 @@ func NewPostgresRepository(ctx context.Context, connString string) (*PostgresRep
 		pool.Close()
 		return nil, fmt.Errorf("failed to ping telemetry database: %w", err)
 	}
-	return &PostgresRepository{pool: pool}, nil
+	repo := &PostgresRepository{pool: pool}
+	if err := repo.applyOneTimeDataMigrations(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("failed to apply telemetry data migration: %w", err)
+	}
+	return repo, nil
+}
+
+func (p *PostgresRepository) applyOneTimeDataMigrations(ctx context.Context) error {
+	const q = `
+		WITH marker AS (
+			INSERT INTO ingestion_checkpoints (source_key, inode, byte_offset, last_timestamp, metadata, updated_at)
+			VALUES (
+				'migration:000002_clear_contaminated_telemetry_events',
+				0,
+				0,
+				NOW(),
+				'{"reason": "purge_contaminated_siem_nginx_telemetry"}'::jsonb,
+				NOW()
+			)
+			ON CONFLICT (source_key) DO NOTHING
+			RETURNING source_key
+		)
+		DELETE FROM telemetry_events
+		WHERE EXISTS (SELECT 1 FROM marker)
+	`
+	_, err := p.pool.Exec(ctx, q)
+	return err
 }
 
 func (p *PostgresRepository) Close() {
@@ -1042,6 +1069,14 @@ func (p *PostgresRepository) PurgeExpiredData(ctx context.Context, eventsCutoff,
 
 	_, _ = p.pool.Exec(ctx, "DELETE FROM security_sessions WHERE expires_at <= NOW()")
 	return total, nil
+}
+
+func (p *PostgresRepository) ClearTelemetryEvents(ctx context.Context) (int64, error) {
+	tag, err := p.pool.Exec(ctx, "DELETE FROM telemetry_events")
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }
 
 func sanitizeLimitOffset(limit, offset int) (int, int) {

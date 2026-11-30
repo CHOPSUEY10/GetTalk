@@ -963,6 +963,16 @@ func (m *MemoryRepository) PurgeExpiredData(_ context.Context, eventsCutoff, met
 	return removed, nil
 }
 
+func (m *MemoryRepository) ClearTelemetryEvents(_ context.Context) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	removed := int64(len(m.events))
+	m.events = make([]models.TelemetryEvent, 0, 512)
+	m.fingerIndex = make(map[string]bool)
+	return removed, nil
+}
+
 func paginateSlice[T any](items []T, limit, offset int, getID func(T) string) models.PaginatedResult[T] {
 	if limit <= 0 {
 		limit = 20

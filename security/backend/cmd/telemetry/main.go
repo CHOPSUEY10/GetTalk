@@ -28,8 +28,9 @@ import (
 
 func main() {
 	var (
-		configPath = flag.String("config", "../configs/telemetry.yaml", "Path to telemetry.yaml configuration file")
-		mode       = flag.String("mode", "all", "Execution mode: all | api | collector")
+		configPath  = flag.String("config", "../configs/telemetry.yaml", "Path to telemetry.yaml configuration file")
+		mode        = flag.String("mode", "all", "Execution mode: all | api | collector")
+		clearEvents = flag.Bool("clear-events", false, "Clear all records in telemetry_events table and exit")
 	)
 	flag.Parse()
 
@@ -81,6 +82,16 @@ func main() {
 	}
 	defer repo.Close()
 
+	if *clearEvents {
+		deleted, err := repo.ClearTelemetryEvents(ctx)
+		if err != nil {
+			logger.Error("failed to clear telemetry_events", "error", err.Error())
+			os.Exit(1)
+		}
+		logger.Info("cleared telemetry_events table successfully", "rows_deleted", deleted)
+		return
+	}
+
 	broker := service.NewSSEBroker()
 	authSvc := service.NewAuthService(cfg.Security, repo)
 	if err := authSvc.EnsureBootstrapAdmin(ctx, cfg.Server.Environment); err != nil {
@@ -97,7 +108,8 @@ func main() {
 	)
 
 	fwCol := firewall.NewCollector(cfg.Collectors.Firewalld, nil)
-	nxCol := nginx.NewCollector(cfg.Collectors.Nginx, cfg.Server.TrustedProxies, repo)
+	nxCol := nginx.NewCollector(cfg.Collectors.Nginx, cfg.Server.TrustedProxies, repo).
+		WithSIEMTarget(cfg.Server.Host, cfg.Server.Port, cfg.Server.CORSAllowedOrigins)
 	pm2Col := pm2.NewCollector(cfg.Collectors.PM2, nil)
 
 	colMgr.Register(fwCol)
@@ -162,7 +174,7 @@ func defaultRules() []models.DetectionRule {
 		{ID: "NET-001", RuleName: "Repeated Firewall Rejection", RuleType: "threshold", Threshold: 50, TimeWindow: 60, Severity: models.SeverityMedium, Enabled: true, Configuration: map[string]interface{}{"source": "firewalld"}},
 		{ID: "NET-002", RuleName: "Port Scanning Indicators", RuleType: "distinct_count", Threshold: 10, TimeWindow: 60, Severity: models.SeverityHigh, Enabled: true, Configuration: map[string]interface{}{"source": "firewalld", "distinct_field": "destination_port"}},
 		{ID: "WEB-001", RuleName: "HTTP Request Flood", RuleType: "threshold", Threshold: 100, TimeWindow: 60, Severity: models.SeverityHigh, Enabled: true, Configuration: map[string]interface{}{"source": "nginx"}},
-		{ID: "WEB-002", RuleName: "Authentication Failure Burst", RuleType: "threshold", Threshold: 30, TimeWindow: 60, Severity: models.SeverityMedium, Enabled: true, Configuration: map[string]interface{}{"source": "nginx", "path_prefixes": []string{"/api/auth/login", "/api/v1/auth/login"}, "status_codes": []int{401, 403, 423, 429}}},
+		{ID: "WEB-002", RuleName: "Authentication Failure Burst", RuleType: "threshold", Threshold: 30, TimeWindow: 60, Severity: models.SeverityMedium, Enabled: true, Configuration: map[string]interface{}{"source": "nginx", "path_prefixes": []string{"/api/auth/login", "/api/auth/mfa/verify"}, "status_codes": []int{401, 403, 423, 429}}},
 		{ID: "WEB-003", RuleName: "Suspicious Request Patterns", RuleType: "signature", Threshold: 1, TimeWindow: 60, Severity: models.SeverityHigh, Enabled: true, Configuration: map[string]interface{}{"source": "nginx", "signatures": []string{"../", "/etc/passwd", "/.env", "union select", "<script"}}},
 		{ID: "APP-001", RuleName: "High CPU Usage", RuleType: "metric_sustained", Threshold: 80, TimeWindow: 300, Severity: models.SeverityMedium, Enabled: true, Configuration: map[string]interface{}{"source": "pm2", "metric_name": "cpu_percent", "min_samples": 3}},
 		{ID: "APP-002", RuleName: "High Memory Usage", RuleType: "metric_sustained", Threshold: 80, TimeWindow: 60, Severity: models.SeverityHigh, Enabled: true, Configuration: map[string]interface{}{"source": "pm2", "metric_name": "memory_percent", "min_samples": 1}},

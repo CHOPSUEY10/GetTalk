@@ -17,13 +17,13 @@
     try {
       await settingsStore.toggleKillSwitch(
         true,
-        "Chat server re-enabled from security console banner"
+        "Chat server re-enabled from security console banner",
       );
       uiStore.notify("GetTalk Chat Server re-enabled successfully.", "success");
     } catch (err: any) {
       uiStore.notify(
         err?.message || "Failed to re-enable GetTalk Chat Server",
-        "error"
+        "error",
       );
     }
   }
@@ -135,7 +135,9 @@
               : 'bg-rose-500/15 text-rose-300 border-rose-500/40'}"
             title="GetTalk Chat Server Kill Switch State"
           >
-            {$settingsStore.killSwitch.enabled ? "CHAT ON" : "CHAT KILLED"}
+            {$settingsStore.killSwitch.enabled
+              ? "Server Chat On"
+              : "Server Chat Off"}
           </span>
         {/if}
       </div>
@@ -201,13 +203,19 @@
               <Icon name="alerts" size="sm" />
             </div>
             <div class="space-y-0.5">
-              <div class="text-xs font-bold text-rose-200 uppercase tracking-wide">
-                GetTalk Chat Server Kill Switch Engaged (503 Service Unavailable)
+              <div
+                class="text-xs font-bold text-rose-200 uppercase tracking-wide"
+              >
+                GetTalk Chat Server Kill Switch Engaged (503 Service
+                Unavailable)
               </div>
               <p class="text-xs text-rose-300/90">
-                GetTalk Chat Backend REST API &amp; Socket.IO traffic is currently halted while this SIEM Console remains active.
+                GetTalk Chat Backend REST API &amp; Socket.IO traffic is
+                currently halted while this SIEM Console remains active.
                 {#if $settingsStore.killSwitch?.reason}
-                  Reason: <span class="font-mono">{$settingsStore.killSwitch.reason}</span>
+                  Reason: <span class="font-mono"
+                    >{$settingsStore.killSwitch.reason}</span
+                  >
                 {/if}
               </p>
             </div>

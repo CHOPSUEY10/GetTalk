@@ -37,7 +37,7 @@ type RedisConfig struct {
 type NotificationConfig struct {
 	Enabled       bool   `yaml:"enabled" json:"enabled"`
 	SMTPHost      string `yaml:"-" json:"-"`
-	SMTPPort      int    `yaml:"smtp_port" json:"-"`
+	SMTPPort      int    `yaml:"-" json:"-"`
 	SMTPUser      string `yaml:"-" json:"-"`
 	SMTPPass      string `yaml:"-" json:"-"`
 	SMTPFrom      string `yaml:"-" json:"-"`
@@ -46,7 +46,7 @@ type NotificationConfig struct {
 
 type ServerConfig struct {
 	Host                  string   `yaml:"host" json:"host"`
-	Port                  int      `yaml:"port" json:"port"`
+	Port                  int      `yaml:"-" json:"port"`
 	Environment           string   `yaml:"environment" json:"environment"`
 	RequestTimeoutSeconds int      `yaml:"request_timeout_seconds" json:"requestTimeoutSeconds"`
 	CORSAllowedOrigins    []string `yaml:"cors_allowed_origins" json:"corsAllowedOrigins"`
@@ -76,13 +76,15 @@ type FirewalldConfig struct {
 }
 
 type NginxConfig struct {
-	Enabled             bool   `yaml:"enabled" json:"enabled"`
-	AccessLogPath       string `yaml:"access_log_path" json:"accessLogPath"`
-	ErrorLogPath        string `yaml:"error_log_path" json:"errorLogPath"`
-	PollIntervalMs      int    `yaml:"poll_interval_ms" json:"pollIntervalMs"`
-	CheckpointKeyPrefix string `yaml:"checkpoint_key_prefix" json:"checkpointKeyPrefix"`
-	MaxLineBytes        int    `yaml:"max_line_bytes" json:"maxLineBytes"`
-	TrustedReverseProxy bool   `yaml:"trusted_reverse_proxy" json:"trustedReverseProxy"`
+	Enabled             bool     `yaml:"enabled" json:"enabled"`
+	AccessLogPath       string   `yaml:"access_log_path" json:"accessLogPath"`
+	ErrorLogPath        string   `yaml:"error_log_path" json:"errorLogPath"`
+	PollIntervalMs      int      `yaml:"poll_interval_ms" json:"pollIntervalMs"`
+	CheckpointKeyPrefix string   `yaml:"checkpoint_key_prefix" json:"checkpointKeyPrefix"`
+	MaxLineBytes        int      `yaml:"max_line_bytes" json:"maxLineBytes"`
+	TrustedReverseProxy bool     `yaml:"trusted_reverse_proxy" json:"trustedReverseProxy"`
+	ExcludePaths        []string `yaml:"exclude_paths" json:"excludePaths"`
+	ExcludeHosts        []string `yaml:"exclude_hosts" json:"excludeHosts"`
 }
 
 type PM2Config struct {
@@ -166,6 +168,8 @@ func DefaultConfig() *Config {
 				CheckpointKeyPrefix: "nginx",
 				MaxLineBytes:        16384,
 				TrustedReverseProxy: true,
+				ExcludePaths:        []string{"/api/v1"},
+				ExcludeHosts:        []string{"monitor.", "siem."},
 			},
 			PM2: PM2Config{
 				Enabled:                 true,
@@ -345,20 +349,30 @@ func loadDotEnvDefaults(envMode, yamlPath string) {
 		}
 	}
 
-	var candidateDirs []string
+	var primaryDirs []string
+	var fallbackDirs []string
 	seenDirs := make(map[string]bool)
-	addDir := func(d string) {
+	addPrimary := func(d string) {
 		clean := filepath.Clean(d)
 		if !seenDirs[clean] {
 			seenDirs[clean] = true
-			candidateDirs = append(candidateDirs, clean)
+			primaryDirs = append(primaryDirs, clean)
+		}
+	}
+	addFallback := func(d string) {
+		clean := filepath.Clean(d)
+		if !seenDirs[clean] {
+			seenDirs[clean] = true
+			fallbackDirs = append(fallbackDirs, clean)
 		}
 	}
 
 	for _, b := range baseDirs {
-		addDir(b)
-		addDir(filepath.Join(b, "security", "backend"))
-		addDir(filepath.Join(b, "backend"))
+		addPrimary(b)
+		addPrimary(filepath.Join(b, "security", "backend"))
+	}
+	for _, b := range baseDirs {
+		addFallback(filepath.Join(b, "backend"))
 	}
 
 	fileNames := []string{
@@ -373,8 +387,15 @@ func loadDotEnvDefaults(envMode, yamlPath string) {
 		"api.env",
 	}
 
+	// Load SIEM-specific .env files first so TELEMETRY_* and SIEM SMTP_* take precedence,
+	// then load shared backend/.env* files for any remaining unset defaults (e.g. REDIS_URL, SMTP_*).
 	for _, name := range fileNames {
-		for _, dir := range candidateDirs {
+		for _, dir := range primaryDirs {
+			parseDotEnvFile(filepath.Join(dir, name))
+		}
+	}
+	for _, name := range fileNames {
+		for _, dir := range fallbackDirs {
 			parseDotEnvFile(filepath.Join(dir, name))
 		}
 	}

@@ -250,6 +250,80 @@ func TestNginxIncrementalLogReadingAndRotation(t *testing.T) {
 	}
 }
 
+func TestNginxCollectorExcludesSIEMRequestsAndErrors(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	accessPath := filepath.Join(tmpDir, "access.log")
+	errorPath := filepath.Join(tmpDir, "error.log")
+
+	accessLines := strings.Join([]string{
+		// 1. SIEM REST API request (JSON format) -> MUST BE IGNORED
+		`{"timestamp":"2026-11-30T08:00:01Z","remote_addr":"127.0.0.1","x_forwarded_for":"198.51.100.50","host":"monitor.38-9-47-209.sslip.io","request_method":"GET","request_uri":"/api/v1/events?limit=25","status":200,"request_time":0.012}`,
+		// 2. SIEM SSE stream request (Combined format, no host column) -> MUST BE IGNORED
+		`198.51.100.50 - - [30/Nov/2026:08:00:02 +0000] "GET /api/v1/stream HTTP/1.1" 200 1024 "-" "Mozilla/5.0"`,
+		// 3. SIEM static asset on monitor.* host (JSON format) -> MUST BE IGNORED
+		`{"timestamp":"2026-11-30T08:00:03Z","remote_addr":"127.0.0.1","x_forwarded_for":"198.51.100.50","host":"monitor.gettalk.my.id","request_method":"GET","request_uri":"/assets/index.js","status":200,"request_time":0.002}`,
+		// 4. URL-encoded /api/v1 path -> MUST BE IGNORED
+		`{"timestamp":"2026-11-30T08:00:04Z","remote_addr":"127.0.0.1","x_forwarded_for":"198.51.100.50","host":"api.gettalk.my.id","request_method":"POST","request_uri":"/%61pi/v1/siem/events","status":201,"request_time":0.008}`,
+		// 5. Main GetTalk Chat Backend API request -> MUST BE COLLECTED
+		`{"timestamp":"2026-11-30T08:00:05Z","remote_addr":"127.0.0.1","x_forwarded_for":"198.51.100.77","host":"api.gettalk.my.id","request_method":"POST","request_uri":"/api/auth/login","status":401,"request_time":0.031}`,
+		// 6. Main GetTalk Chat Frontend request -> MUST BE COLLECTED
+		`{"timestamp":"2026-11-30T08:00:06Z","remote_addr":"127.0.0.1","x_forwarded_for":"198.51.100.88","host":"gettalk.my.id","request_method":"GET","request_uri":"/.env","status":404,"request_time":0.003}`,
+	}, "\n") + "\n"
+
+	errorLines := strings.Join([]string{
+		// 1. Nginx upstream error to SIEM backend port (custom port 4250 from .env) -> MUST BE IGNORED
+		`2026/11/30 08:00:10 [error] 1024#1024: *11 connect() failed (111: Connection refused) while connecting to upstream, client: 198.51.100.50, server: _, request: "GET /health HTTP/1.1", upstream: "http://127.0.0.1:4250/health", host: "127.0.0.1:4250"`,
+		// 2. Nginx error on /api/v1/stream -> MUST BE IGNORED
+		`2026/11/30 08:00:11 [error] 1024#1024: *12 upstream timed out (110: Connection timed out) while reading upstream, client: 198.51.100.50, server: monitor.38-9-47-209.sslip.io, request: "GET /api/v1/stream HTTP/1.1", upstream: "http://127.0.0.1:4250/api/v1/stream", host: "monitor.38-9-47-209.sslip.io"`,
+		// 3. Nginx static file error in SIEM frontend dist -> MUST BE IGNORED
+		`2026/11/30 08:00:12 [error] 1024#1024: *13 open() "/var/www/GetTalk/security/frontend/dist/favicon.ico" failed (2: No such file or directory), client: 198.51.100.50, server: monitor.gettalk.my.id, request: "GET /favicon.ico HTTP/1.1", host: "monitor.gettalk.my.id"`,
+		// 4. Main GetTalk Chat Backend upstream error (port 3000) -> MUST BE COLLECTED
+		`2026/11/30 08:00:13 [error] 1024#1024: *14 connect() failed (111: Connection refused) while connecting to upstream, client: 198.51.100.99, server: api.gettalk.my.id, request: "POST /api/conversations/1/messages HTTP/1.1", upstream: "http://127.0.0.1:3000/api/conversations/1/messages", host: "api.gettalk.my.id"`,
+	}, "\n") + "\n"
+
+	if err := os.WriteFile(accessPath, []byte(accessLines), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(errorPath, []byte(errorLines), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := repository.NewMemoryRepository(nil)
+	col := nginx.NewCollector(config.NginxConfig{
+		Enabled:             true,
+		AccessLogPath:       accessPath,
+		ErrorLogPath:        errorPath,
+		CheckpointKeyPrefix: "test_siem_filter",
+		TrustedReverseProxy: true,
+		ExcludePaths:        []string{"/api/v1"},
+		ExcludeHosts:        []string{"monitor.", "siem."},
+	}, []string{"127.0.0.1"}, repo).WithSIEMTarget("127.0.0.1", 4250, []string{"https://monitor.gettalk.my.id"})
+
+	sink := &testSink{}
+	col.ReadOnce(ctx, sink)
+
+	// Expect ONLY 2 access events (Chat Backend /api/auth/login + Chat Frontend /.env) + 1 error event (Chat Backend :3000) = 3 events total
+	if len(sink.events) != 3 {
+		t.Fatalf("expected exactly 3 non-SIEM events collected, got %d: %+v", len(sink.events), sink.events)
+	}
+	if len(sink.metrics) != 2 {
+		t.Fatalf("expected exactly 2 non-SIEM HTTP duration metrics, got %d", len(sink.metrics))
+	}
+
+	for _, ev := range sink.events {
+		if ep, ok := ev.EventData["endpoint"].(string); ok && strings.HasPrefix(ep, "/api/v1") {
+			t.Fatalf("SIEM endpoint leaked into telemetry_events: %+v", ev)
+		}
+		if host, ok := ev.EventData["host"].(string); ok && strings.HasPrefix(host, "monitor.") {
+			t.Fatalf("SIEM monitor host leaked into telemetry_events: %+v", ev)
+		}
+		if msg, ok := ev.EventData["message"].(string); ok && strings.Contains(msg, ":4250") {
+			t.Fatalf("SIEM backend error log leaked into telemetry_events: %+v", ev)
+		}
+	}
+}
+
 func TestCollectorLifecycleAndSSEStreaming(t *testing.T) {
 	srv, _, _, broker := setupTestServer(t)
 	defer srv.Close()

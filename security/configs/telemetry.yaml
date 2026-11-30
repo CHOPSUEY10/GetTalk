@@ -5,12 +5,11 @@
 
 server:
   host: "127.0.0.1"
-  port: 4100
+  # server port is loaded from TELEMETRY_PORT in .env (not hardcoded here)
   environment: "development" # development | staging | production
   request_timeout_seconds: 15
   cors_allowed_origins:
     - "http://localhost:5174"
-    - "https://monitor.gettalk.example"
   trusted_proxies:
     - "127.0.0.1"
     - "::1"
@@ -36,6 +35,11 @@ collectors:
     checkpoint_key_prefix: "nginx"
     max_line_bytes: 16384
     trusted_reverse_proxy: true
+    exclude_paths:
+      - "/api/v1"
+    exclude_hosts:
+      - "monitor."
+      - "siem."
 
   pm2:
     enabled: true
@@ -74,6 +78,6 @@ redis:
 
 notification:
   enabled: true
-  smtp_port: 587
+  # SMTP host, port, and credentials are loaded from TELEMETRY_SMTP_* / SMTP_* in .env
 
 

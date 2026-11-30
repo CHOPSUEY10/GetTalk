@@ -36,6 +36,8 @@ sudo chown -R dev:admin "$REPO_DIR/frontend" "$REPO_DIR/backend"
 sudo find "$REPO_DIR" -type d -not -path "*/node_modules/*" -exec chmod 2750 {} +
 sudo find "$REPO_DIR" -type f -not -path "*/node_modules/*" -not -name "*.sh" -exec chmod 640 {} +
 sudo find "$REPO_DIR/infra" -maxdepth 1 -type f -name "*.sh" -exec chmod 740 {} +
+sudo chown secadmin:secadmin "$REPO_DIR/security/configs/telemetry.yaml" 2>/dev/null || true
+sudo chmod 600 "$REPO_DIR/security/configs/telemetry.yaml" 2>/dev/null || true
 
 echo "============================================================"
 echo " [3/3] Security Scan dengan Trivy (Vuln, Secret, Misconfig)"

@@ -111,7 +111,7 @@ for envfile in "$REPO_DIR/security/backend"/.env*; do
 done
 
 sudo chown -R gettalk-sec-api:gettalk-sec-api /opt/gettalk/security /opt/gettalk/backend
-sudo chmod 600 /opt/gettalk/backend/.env* /opt/gettalk/security/backend/.env* 2>/dev/null || true
+sudo chmod 600 /opt/gettalk/backend/.env* /opt/gettalk/security/backend/.env* /opt/gettalk/security/configs/telemetry.yaml 2>/dev/null || true
 sudo chmod 755 /opt/gettalk/security/backend/bin/gettalk-telemetry
 sudo chcon -Rt usr_t /opt/gettalk/security /opt/gettalk/backend 2>/dev/null || true
 sudo chcon -t bin_t /opt/gettalk/security/backend/bin/gettalk-telemetry

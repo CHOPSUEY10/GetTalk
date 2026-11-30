@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -462,6 +464,91 @@ func TestConfigLoadsRedisURLFromBackendEnvProduction(t *testing.T) {
 	redisClient := service.NewRedisClient(cfg.Redis)
 	if _, ok := redisClient.(*service.TCPRedisClient); !ok {
 		t.Fatalf("expected NewRedisClient to return *service.TCPRedisClient for REDIS_URL, got %T", redisClient)
+	}
+}
+
+func TestConfigPortsNotHardcodedInYAMLAndLoadedFromEnv(t *testing.T) {
+	rawYAML, err := os.ReadFile("../../configs/telemetry.yaml")
+	if err != nil {
+		t.Fatalf("failed to read telemetry.yaml: %v", err)
+	}
+	for _, rawLine := range strings.Split(string(rawYAML), "\n") {
+		trimmed := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(trimmed, "#") || trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "port:") || strings.HasPrefix(trimmed, "smtp_port:") {
+			t.Fatalf("telemetry.yaml must not hardcode server port or smtp_port, found line: %q", trimmed)
+		}
+	}
+
+	// Verify YAML cannot override server.port or notification.smtp_port (yaml:"-")
+	tmpDir := t.TempDir()
+	customYAML := filepath.Join(tmpDir, "telemetry.yaml")
+	yamlContent := "server:\n  environment: \"test\"\n  port: 9999\nnotification:\n  enabled: true\n  smtp_port: 2525\n"
+	if err := os.WriteFile(customYAML, []byte(yamlContent), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("TELEMETRY_ENV", "test")
+	t.Setenv("TELEMETRY_PORT", "4250")
+	t.Setenv("TELEMETRY_SMTP_PORT", "2465")
+
+	cfg, err := config.Load(customYAML)
+	if err != nil {
+		t.Fatalf("config.Load failed: %v", err)
+	}
+	if cfg.Server.Port != 4250 {
+		t.Fatalf("expected server.port=4250 from TELEMETRY_PORT env (ignoring YAML 9999), got %d", cfg.Server.Port)
+	}
+	if cfg.Notification.SMTPPort != 2465 {
+		t.Fatalf("expected notification.smtp_port=2465 from TELEMETRY_SMTP_PORT env (ignoring YAML 2525), got %d", cfg.Notification.SMTPPort)
+	}
+}
+
+func TestClearTelemetryEventsPurgesContaminatedData(t *testing.T) {
+	ctx := context.Background()
+	repo := repository.NewMemoryRepository(nil)
+	now := time.Now().UTC()
+
+	contaminated := []models.TelemetryEvent{
+		{
+			Source:      models.SourceNginx,
+			EventType:   "http_request",
+			SourceIP:    "198.51.100.10",
+			Severity:    models.SeverityInfo,
+			Fingerprint: "fp-contaminated-1",
+			OccurredAt:  now,
+			EventData:   map[string]interface{}{"endpoint": "/api/v1/events"},
+		},
+		{
+			Source:      models.SourceNginx,
+			EventType:   "nginx_error",
+			SourceIP:    "198.51.100.10",
+			Severity:    models.SeverityMedium,
+			Fingerprint: "fp-contaminated-2",
+			OccurredAt:  now,
+			EventData:   map[string]interface{}{"message": "upstream 127.0.0.1:4100 error"},
+		},
+	}
+	if err := repo.SaveEventsBatch(ctx, contaminated); err != nil {
+		t.Fatalf("SaveEventsBatch failed: %v", err)
+	}
+
+	removed, err := repo.ClearTelemetryEvents(ctx)
+	if err != nil {
+		t.Fatalf("ClearTelemetryEvents failed: %v", err)
+	}
+	if removed != 2 {
+		t.Fatalf("expected 2 contaminated events removed, got %d", removed)
+	}
+
+	after, err := repo.ListEvents(ctx, models.EventFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("ListEvents failed: %v", err)
+	}
+	if after.Total != 0 || len(after.Items) != 0 {
+		t.Fatalf("expected telemetry_events to be empty after ClearTelemetryEvents, got total=%d", after.Total)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -32,8 +33,13 @@ var (
 	// Combined Nginx log format fallback regex
 	combinedLogRegex = regexp.MustCompile(`^(\S+)\s+\S+\s+\S+\s+\[([^\]]+)\]\s+"([A-Z]+)\s+([^"\s]+)\s+[^"]*"\s+(\d{3})\s+(\d+)\s+"([^"]*)"\s+"([^"]*)"`)
 	// Nginx error log regex: 2026/11/18 09:15:02 [error] 1234#1234: *5678 message, client: 1.2.3.4, server: ...
-	errorLogRegex = regexp.MustCompile(`^(\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2})\s+\[([a-z]+)\]\s+([^:]+):\s+(.*)$`)
-	clientIPRegex = regexp.MustCompile(`client:\s*([0-9a-fA-F.:]+)`)
+	errorLogRegex     = regexp.MustCompile(`^(\d{4}/\d{2}/\d{2}\s+\d{2}:\d{2}:\d{2})\s+\[([a-z]+)\]\s+([^:]+):\s+(.*)$`)
+	clientIPRegex     = regexp.MustCompile(`client:\s*([0-9a-fA-F.:]+)`)
+	errorServerRegex  = regexp.MustCompile(`server:\s*([^,\s]+)`)
+	errorHostRegex    = regexp.MustCompile(`host:\s*"([^"]+)"`)
+	errorRequestRegex = regexp.MustCompile(`request:\s*"[A-Za-z]+\s+([^"\s]+)`)
+	errorUpstrRegex   = regexp.MustCompile(`upstream:\s*"([^"]+)"`)
+	errorRefRegex     = regexp.MustCompile(`referrer:\s*"([^"]+)"`)
 
 	sensitiveQueryParamRegex = regexp.MustCompile(`(?i)([?&](?:token|access_token|refresh_token|password|passwd|secret|key|otp|code|session|sid)=)[^&#\s]*`)
 	suspiciousIndicators     = []string{
@@ -66,6 +72,7 @@ type ParsedAccessEvent struct {
 	ProxyIP              string
 	TrustedProxyVerified bool
 	Method               string
+	RawURI               string
 	Endpoint             string
 	StatusCode           int
 	BodyBytesSent        int64
@@ -73,6 +80,7 @@ type ParsedAccessEvent struct {
 	UpstreamDurationMs   float64
 	UserAgent            string
 	Host                 string
+	Referrer             string
 	SuspiciousIndicator  bool
 	MatchedSignature     string
 	Timestamp            time.Time
@@ -83,6 +91,11 @@ type ParsedAccessEvent struct {
 type ParsedErrorEvent struct {
 	Level       string
 	ClientIP    string
+	Server      string
+	Host        string
+	RequestURI  string
+	Upstream    string
+	Referrer    string
 	Message     string
 	Timestamp   time.Time
 	Fingerprint string
@@ -136,6 +149,7 @@ func parseJSONAccessLine(line string, trustedProxies map[string]bool, trustRever
 	endpoint := SanitizeURI(raw.RequestURI)
 	userAgent := sanitizeControlChars(raw.HTTPUserAgent, 256)
 	host := sanitizeControlChars(raw.Host, 128)
+	referrer := sanitizeControlChars(raw.HTTPReferrer, 256)
 
 	reqDurMs := parseSecondsToMs(raw.RequestTime)
 	upDurMs := parseSecondsToMs(raw.UpstreamResponseTime)
@@ -149,6 +163,7 @@ func parseJSONAccessLine(line string, trustedProxies map[string]bool, trustRever
 		ProxyIP:              remoteIP,
 		TrustedProxyVerified: trustedVerified,
 		Method:               method,
+		RawURI:               raw.RequestURI,
 		Endpoint:             endpoint,
 		StatusCode:           raw.Status,
 		BodyBytesSent:        raw.BodyBytesSent,
@@ -156,6 +171,7 @@ func parseJSONAccessLine(line string, trustedProxies map[string]bool, trustRever
 		UpstreamDurationMs:   upDurMs,
 		UserAgent:            userAgent,
 		Host:                 host,
+		Referrer:             referrer,
 		SuspiciousIndicator:  suspicious,
 		MatchedSignature:     sig,
 		Timestamp:            ts,
@@ -180,6 +196,7 @@ func parseCombinedAccessLine(line string, now time.Time) (*ParsedAccessEvent, er
 	endpoint := SanitizeURI(rawURI)
 	status, _ := strconv.Atoi(m[5])
 	bytesSent, _ := strconv.ParseInt(m[6], 10, 64)
+	referrer := sanitizeControlChars(m[7], 256)
 	userAgent := sanitizeControlChars(m[8], 256)
 
 	suspicious, sig := detectSuspiciousIndicator(rawURI, userAgent)
@@ -190,12 +207,14 @@ func parseCombinedAccessLine(line string, now time.Time) (*ParsedAccessEvent, er
 		ProxyIP:              clientIP,
 		TrustedProxyVerified: true,
 		Method:               method,
+		RawURI:               rawURI,
 		Endpoint:             endpoint,
 		StatusCode:           status,
 		BodyBytesSent:        bytesSent,
 		RequestDurationMs:    0,
 		UpstreamDurationMs:   0,
 		UserAgent:            userAgent,
+		Referrer:             referrer,
 		SuspiciousIndicator:  suspicious,
 		MatchedSignature:     sig,
 		Timestamp:            ts,
@@ -228,12 +247,37 @@ func ParseErrorLogLine(line string, now time.Time) *ParsedErrorEvent {
 	if cm := clientIPRegex.FindStringSubmatch(trimmed); len(cm) == 2 {
 		clientIP = cleanIP(cm[1])
 	}
+	serverName := ""
+	if sm := errorServerRegex.FindStringSubmatch(trimmed); len(sm) == 2 {
+		serverName = sanitizeControlChars(strings.TrimSpace(sm[1]), 128)
+	}
+	hostName := ""
+	if hm := errorHostRegex.FindStringSubmatch(trimmed); len(hm) == 2 {
+		hostName = sanitizeControlChars(strings.TrimSpace(hm[1]), 128)
+	}
+	reqURI := ""
+	if rm := errorRequestRegex.FindStringSubmatch(trimmed); len(rm) == 2 {
+		reqURI = sanitizeControlChars(strings.TrimSpace(rm[1]), 512)
+	}
+	upstream := ""
+	if um := errorUpstrRegex.FindStringSubmatch(trimmed); len(um) == 2 {
+		upstream = sanitizeControlChars(strings.TrimSpace(um[1]), 256)
+	}
+	referrer := ""
+	if rfm := errorRefRegex.FindStringSubmatch(trimmed); len(rfm) == 2 {
+		referrer = sanitizeControlChars(strings.TrimSpace(rfm[1]), 256)
+	}
 
 	fp := computeLogFingerprint("nginx_error", trimmed, ts)
 
 	return &ParsedErrorEvent{
 		Level:       level,
 		ClientIP:    clientIP,
+		Server:      serverName,
+		Host:        hostName,
+		RequestURI:  reqURI,
+		Upstream:    upstream,
+		Referrer:    referrer,
 		Message:     msgBody,
 		Timestamp:   ts,
 		Fingerprint: fp,
@@ -314,6 +358,10 @@ type Collector struct {
 	cfg            config.NginxConfig
 	trustedProxies map[string]bool
 	checkpoints    CheckpointStore
+	excludePaths   []string
+	excludeHosts   []string
+	siemHost       string
+	siemPort       int
 
 	mu              sync.RWMutex
 	running         bool
@@ -336,13 +384,43 @@ func NewCollector(cfg config.NginxConfig, trustedProxyList []string, cpStore Che
 			proxies[ip] = true
 		}
 	}
+
+	excludePaths := normalizeExcludePaths(cfg.ExcludePaths)
+	excludeHosts := normalizeExcludeHosts(cfg.ExcludeHosts)
+
 	return &Collector{
 		cfg:            cfg,
 		trustedProxies: proxies,
 		checkpoints:    cpStore,
+		excludePaths:   excludePaths,
+		excludeHosts:   excludeHosts,
+		siemHost:       "127.0.0.1",
+		siemPort:       4100,
 		status:         "stopped",
 		ipFreqs:        make(map[string][]time.Time),
 	}
+}
+
+// WithSIEMTarget configures the runtime SIEM server address and allowed origins so
+// requests/responses and upstream errors belonging to GetTalk SIEM itself are never re-ingested.
+func (c *Collector) WithSIEMTarget(host string, port int, corsOrigins []string) *Collector {
+	if trimmed := strings.ToLower(strings.TrimSpace(host)); trimmed != "" {
+		c.siemHost = trimmed
+	}
+	if port > 0 && port <= 65535 {
+		c.siemPort = port
+	}
+	for _, origin := range corsOrigins {
+		if u, err := url.Parse(strings.TrimSpace(origin)); err == nil && u.Host != "" {
+			hOnly, hPort := splitHostAndPort(u.Host)
+			if strings.HasPrefix(hOnly, "monitor.") || strings.HasPrefix(hOnly, "siem.") {
+				c.excludeHosts = appendUniqueString(c.excludeHosts, hOnly)
+			} else if hPort == 5174 || (c.siemPort > 0 && hPort == c.siemPort) {
+				c.excludeHosts = appendUniqueString(c.excludeHosts, strings.ToLower(u.Host))
+			}
+		}
+	}
+	return c
 }
 
 func (c *Collector) Name() string {
@@ -543,7 +621,7 @@ func (c *Collector) processAccessLine(line string, now time.Time, sink collector
 		c.errorsCount.Add(1)
 		return
 	}
-	if parsed == nil {
+	if parsed == nil || c.shouldIgnoreAccessEvent(parsed) {
 		return
 	}
 
@@ -605,7 +683,7 @@ func (c *Collector) processAccessLine(line string, now time.Time, sink collector
 
 func (c *Collector) processErrorLine(line string, now time.Time, sink collector.EventSink) {
 	parsed := ParseErrorLogLine(line, now)
-	if parsed == nil {
+	if parsed == nil || c.shouldIgnoreErrorEvent(parsed, line) {
 		return
 	}
 
@@ -691,4 +769,246 @@ func (c *Collector) setStatus(running bool, status, lastErr string) {
 	c.running = running
 	c.status = status
 	c.lastError = lastErr
+}
+
+func (c *Collector) shouldIgnoreAccessEvent(parsed *ParsedAccessEvent) bool {
+	if parsed == nil {
+		return true
+	}
+	if matchesExcludedPath(parsed.RawURI, c.excludePaths) || matchesExcludedPath(parsed.Endpoint, c.excludePaths) {
+		return true
+	}
+	if matchesSIEMHostOrAddr(parsed.Host, c.excludeHosts, c.siemHost, c.siemPort) {
+		return true
+	}
+	if parsed.Host == "" && matchesSIEMReferrer(parsed.Referrer, c.excludeHosts, c.siemHost, c.siemPort) {
+		return true
+	}
+	return false
+}
+
+func (c *Collector) shouldIgnoreErrorEvent(parsed *ParsedErrorEvent, rawLine string) bool {
+	if parsed == nil {
+		return true
+	}
+	if matchesExcludedPath(parsed.RequestURI, c.excludePaths) {
+		return true
+	}
+	if matchesSIEMUpstream(parsed.Upstream, c.excludePaths, c.excludeHosts, c.siemHost, c.siemPort) {
+		return true
+	}
+	if matchesSIEMHostOrAddr(parsed.Server, c.excludeHosts, c.siemHost, c.siemPort) ||
+		matchesSIEMHostOrAddr(parsed.Host, c.excludeHosts, c.siemHost, c.siemPort) {
+		return true
+	}
+	if matchesSIEMReferrer(parsed.Referrer, c.excludeHosts, c.siemHost, c.siemPort) {
+		return true
+	}
+	if strings.Contains(strings.ToLower(rawLine), "/security/frontend/dist") {
+		return true
+	}
+	return false
+}
+
+func normalizeExcludePaths(paths []string) []string {
+	defaults := []string{"/api/v1"}
+	out := make([]string, 0, len(defaults)+len(paths))
+	for _, d := range defaults {
+		out = appendUniqueString(out, normalizeURIPath(d))
+	}
+	for _, p := range paths {
+		np := normalizeURIPath(p)
+		if np != "" && np != "/" {
+			out = appendUniqueString(out, np)
+		}
+	}
+	return out
+}
+
+func normalizeExcludeHosts(hosts []string) []string {
+	defaults := []string{"monitor.", "siem."}
+	out := make([]string, 0, len(defaults)+len(hosts))
+	for _, d := range defaults {
+		out = appendUniqueString(out, d)
+	}
+	for _, h := range hosts {
+		cleaned := strings.ToLower(strings.TrimSpace(h))
+		if cleaned != "" {
+			out = appendUniqueString(out, cleaned)
+		}
+	}
+	return out
+}
+
+func appendUniqueString(slice []string, val string) []string {
+	for _, item := range slice {
+		if item == val {
+			return slice
+		}
+	}
+	return append(slice, val)
+}
+
+func normalizeURIPath(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(s), "http://") || strings.HasPrefix(strings.ToLower(s), "https://") {
+		if u, err := url.Parse(s); err == nil {
+			s = u.Path
+		}
+	}
+	if idx := strings.IndexAny(s, "?#"); idx >= 0 {
+		s = s[:idx]
+	}
+	for i := 0; i < 2; i++ {
+		if unescaped, err := url.PathUnescape(s); err == nil && unescaped != s {
+			s = unescaped
+		} else {
+			break
+		}
+	}
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" {
+		return ""
+	}
+
+	var b strings.Builder
+	b.Grow(len(s) + 1)
+	prevSlash := false
+	if s[0] != '/' {
+		b.WriteByte('/')
+		prevSlash = true
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch == '/' {
+			if prevSlash {
+				continue
+			}
+			prevSlash = true
+		} else {
+			prevSlash = false
+		}
+		b.WriteByte(ch)
+	}
+	res := b.String()
+	if len(res) > 1 {
+		res = strings.TrimRight(res, "/")
+		if res == "" {
+			res = "/"
+		}
+	}
+	return res
+}
+
+func matchesExcludedPath(uri string, excludePaths []string) bool {
+	norm := normalizeURIPath(uri)
+	if norm == "" || norm == "/" {
+		return false
+	}
+	for _, p := range excludePaths {
+		if p == "" || p == "/" {
+			continue
+		}
+		if norm == p || strings.HasPrefix(norm, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func splitHostAndPort(raw string) (string, int) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.TrimRight(s, ".")
+	if s == "" || s == "-" || s == "_" {
+		return "", 0
+	}
+	if h, pStr, err := net.SplitHostPort(s); err == nil {
+		p, _ := strconv.Atoi(pStr)
+		return strings.Trim(h, "[]"), p
+	}
+	return strings.Trim(s, "[]"), 0
+}
+
+func isLoopbackOrSIEMHost(hostOnly, siemHost string) bool {
+	switch hostOnly {
+	case "127.0.0.1", "::1", "localhost", "0.0.0.0":
+		return true
+	}
+	return siemHost != "" && hostOnly == siemHost
+}
+
+func matchesSIEMHostOrAddr(rawHost string, excludeHosts []string, siemHost string, siemPort int) bool {
+	cleaned := strings.ToLower(strings.TrimSpace(rawHost))
+	if cleaned == "" || cleaned == "-" || cleaned == "_" {
+		return false
+	}
+	hostOnly, port := splitHostAndPort(cleaned)
+	if hostOnly == "" {
+		return false
+	}
+	if siemPort > 0 && port == siemPort && isLoopbackOrSIEMHost(hostOnly, siemHost) {
+		return true
+	}
+	for _, pattern := range excludeHosts {
+		if pattern == "" {
+			continue
+		}
+		if strings.Contains(pattern, ":") {
+			if cleaned == pattern {
+				return true
+			}
+			continue
+		}
+		if strings.HasSuffix(pattern, ".") {
+			if strings.HasPrefix(hostOnly, pattern) || strings.Contains(hostOnly, "."+pattern) {
+				return true
+			}
+		} else if hostOnly == pattern || strings.HasSuffix(hostOnly, "."+pattern) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesSIEMReferrer(rawRef string, excludeHosts []string, siemHost string, siemPort int) bool {
+	trimmed := strings.TrimSpace(rawRef)
+	if trimmed == "" || trimmed == "-" {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return matchesSIEMHostOrAddr(u.Host, excludeHosts, siemHost, siemPort)
+}
+
+func matchesSIEMUpstream(rawUpstream string, excludePaths []string, excludeHosts []string, siemHost string, siemPort int) bool {
+	trimmed := strings.TrimSpace(rawUpstream)
+	if trimmed == "" || trimmed == "-" {
+		return false
+	}
+	for _, part := range strings.Split(trimmed, ",") {
+		candidate := strings.TrimSpace(part)
+		if candidate == "" || candidate == "-" {
+			continue
+		}
+		if strings.Contains(candidate, "://") {
+			if u, err := url.Parse(candidate); err == nil {
+				if matchesSIEMHostOrAddr(u.Host, excludeHosts, siemHost, siemPort) {
+					return true
+				}
+				if matchesExcludedPath(u.Path, excludePaths) {
+					return true
+				}
+				continue
+			}
+		}
+		if matchesSIEMHostOrAddr(candidate, excludeHosts, siemHost, siemPort) {
+			return true
+		}
+	}
+	return false
 }

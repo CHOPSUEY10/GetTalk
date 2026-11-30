@@ -57,8 +57,9 @@ type Repository interface {
 	GetSession(ctx context.Context, sessionID string) (*models.AdminSession, error)
 	DeleteSession(ctx context.Context, sessionID string) error
 
-	// Retention Policy Enforcement
+	// Retention Policy Enforcement & Data Sanitization
 	PurgeExpiredData(ctx context.Context, eventsCutoff, metricsCutoff, alertsCutoff time.Time) (int64, error)
+	ClearTelemetryEvents(ctx context.Context) (int64, error)
 
 	Close()
 }

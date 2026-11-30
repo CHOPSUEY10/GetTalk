@@ -49,7 +49,7 @@ VALUES
         60,
         'medium',
         TRUE,
-        '{"source": "nginx", "event_types": ["http_request"], "path_prefixes": ["/api/auth/login", "/api/auth/mfa/verify", "/api/v1/auth/login"], "status_codes": [401, 403, 423, 429], "group_by": "source_ip", "description": "Triggers when a single source IP accumulates 30 or more authentication failures within 60 seconds."}'::jsonb,
+        '{"source": "nginx", "event_types": ["http_request"], "path_prefixes": ["/api/auth/login", "/api/auth/mfa/verify"], "status_codes": [401, 403, 423, 429], "group_by": "source_ip", "description": "Triggers when a single source IP accumulates 30 or more authentication failures within 60 seconds."}'::jsonb,
         NOW()
     ),
     (
