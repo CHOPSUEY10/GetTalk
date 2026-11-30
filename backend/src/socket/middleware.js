@@ -3,12 +3,19 @@ import * as securityEventsRepo from '../repositories/security-events.repository.
 import * as rooms from './rooms.js';
 import {
   UNAUTHORIZED,
+  FORBIDDEN,
   MAX_CONCURRENT_SOCKETS_EXCEEDED,
   INTERNAL_ERROR,
   SERVICE_UNAVAILABLE,
 } from '../errors/error-codes.js';
 import { isChatBackendEnabled } from '../services/kill-switch.service.js';
+import {
+  isLocalhostSocketAddress,
+  socketLocalhostOnly,
+} from '../middleware/localhost-only.middleware.js';
 import logger from '../utils/logger.js';
+
+export { socketLocalhostOnly, isLocalhostSocketAddress };
 
 export const MAX_CONCURRENT_SOCKETS = 3;
 

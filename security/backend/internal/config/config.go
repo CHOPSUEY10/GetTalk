@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -299,6 +301,11 @@ func parseDotEnvFile(path string) {
 				shouldOverride = true
 			}
 		}
+		if !shouldOverride && (key == "TELEMETRY_DATABASE_URL" || key == "DATABASE_URL") {
+			if ValidateLocalhostDatabaseURL(existing) != nil && ValidateLocalhostDatabaseURL(val) == nil {
+				shouldOverride = true
+			}
+		}
 		if !shouldOverride && (key == "SMTP_FROM" || key == "TELEMETRY_SMTP_FROM" || key == "TELEMETRY_SECADMIN_EMAIL" || key == "SECADMIN_EMAIL" || key == "TELEMETRY_BOOTSTRAP_ADMIN_EMAIL") {
 			if isPlaceholderEmailValue(existing) && !isPlaceholderEmailValue(val) {
 				shouldOverride = true
@@ -586,6 +593,12 @@ func (c *Config) Validate() error {
 		return errors.New("retention days must be positive integers")
 	}
 
+	if strings.TrimSpace(c.Database.URL) != "" {
+		if err := ValidateLocalhostDatabaseURL(c.Database.URL); err != nil {
+			return err
+		}
+	}
+
 	if c.Server.Environment == "production" {
 		if c.Database.URL == "" {
 			return errors.New("TELEMETRY_DATABASE_URL is required in production")
@@ -595,6 +608,47 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	return nil
+}
+
+// IsLoopbackHost checks whether a hostname or IP refers to localhost / loopback.
+func IsLoopbackHost(host string) bool {
+	cleaned := strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+	if cleaned == "localhost" || cleaned == "127.0.0.1" || cleaned == "::1" {
+		return true
+	}
+	if ip := net.ParseIP(cleaned); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+// ValidateLocalhostDatabaseURL ensures PostgreSQL connections only target localhost / loopback
+// (or a local Unix socket) because outbound PostgreSQL ports are closed.
+func ValidateLocalhostDatabaseURL(rawURL string) error {
+	cleaned := stripQuotes(rawURL)
+	if cleaned == "" {
+		return errors.New("database URL cannot be empty")
+	}
+	parsed, err := url.Parse(cleaned)
+	if err != nil {
+		return fmt.Errorf("invalid database URL: %w", err)
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "postgres" && scheme != "postgresql" {
+		return fmt.Errorf("database URL must use postgres:// or postgresql:// scheme (got %q)", parsed.Scheme)
+	}
+	hostParam := strings.TrimSpace(parsed.Query().Get("host"))
+	if strings.HasPrefix(hostParam, "/") {
+		return nil
+	}
+	hostname := parsed.Hostname()
+	if hostname == "" {
+		hostname = hostParam
+	}
+	if !IsLoopbackHost(hostname) {
+		return fmt.Errorf("TELEMETRY_DATABASE_URL must connect via localhost (127.0.0.1 / localhost / ::1); external host %q is not permitted", hostname)
+	}
 	return nil
 }
 

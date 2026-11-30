@@ -1,20 +1,25 @@
 import pg from 'pg';
-import env from './env.js';
+import env, { enforceLocalhostDatabaseUrl, isLoopbackHost } from './env.js';
 import logger from '../utils/logger.js';
 
 const { Pool } = pg;
 
-function resolveDatabaseUrl(rawUrl) {
+export function resolveDatabaseUrl(rawUrl) {
+  const validatedUrl = enforceLocalhostDatabaseUrl(rawUrl);
   try {
-    const parsed = new URL(rawUrl);
-    if (parsed.searchParams.get('sslmode') === 'require' && !parsed.searchParams.has('uselibpqcompat')) {
-      parsed.searchParams.set('uselibpqcompat', 'true');
+    const parsed = new URL(validatedUrl);
+    if (isLoopbackHost(parsed.hostname)) {
+      // Localhost PostgreSQL connection: default to sslmode=disable if not explicitly set,
+      // or keep libpq compatibility when sslmode=require is explicitly requested locally.
+      if (parsed.searchParams.get('sslmode') === 'require' && !parsed.searchParams.has('uselibpqcompat')) {
+        parsed.searchParams.set('uselibpqcompat', 'true');
+      }
       return parsed.toString();
     }
   } catch {
     // Fallback jika bukan URL standar
   }
-  return rawUrl;
+  return validatedUrl;
 }
 
 const pool = new Pool({

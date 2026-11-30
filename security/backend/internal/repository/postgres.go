@@ -9,6 +9,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/gettalk/security/backend/internal/config"
 	"github.com/gettalk/security/backend/internal/models"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -21,6 +22,9 @@ type PostgresRepository struct {
 
 // NewPostgresRepository connects to the dedicated telemetry PostgreSQL database.
 func NewPostgresRepository(ctx context.Context, connString string) (*PostgresRepository, error) {
+	if err := config.ValidateLocalhostDatabaseURL(connString); err != nil {
+		return nil, err
+	}
 	cfg, err := pgxpool.ParseConfig(connString)
 	if err != nil {
 		return nil, fmt.Errorf("invalid postgres connection config: %w", err)

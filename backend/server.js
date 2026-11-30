@@ -1,7 +1,7 @@
 import http from 'node:http';
 
 import app from './app.js';
-import env from './src/config/env.js';
+import env, { normalizeLoopbackBindHost } from './src/config/env.js';
 import pool from './src/config/database.js';
 import { closeRedis } from './src/config/redis.js';
 import { createSocketServer } from './src/socket/index.js';
@@ -15,9 +15,11 @@ const io = createSocketServer(httpServer, env);
 // Expose io instance on app so controllers can emit socket events
 app.set('io', io);
 
-httpServer.listen(env.port, env.host, () => {
+const listenHost = normalizeLoopbackBindHost(env.host);
+
+httpServer.listen(env.port, listenHost, () => {
   console.log(
-    `GetTalk backend running on http://${env.host}:${env.port}`
+    `GetTalk backend running on http://${listenHost}:${env.port} (localhost-only mode for Nginx reverse proxy)`
   );
 
   console.log(

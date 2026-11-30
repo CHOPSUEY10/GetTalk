@@ -97,6 +97,33 @@ export async function fetchUpstashKey(restUrl, restToken, key) {
 }
 
 /**
+ * Query local SIEM Security API (/health) on the same host as a fallback/authoritative secondary check.
+ * @returns {Promise<string | null>}
+ */
+async function fetchLocalSiemKillSwitchState() {
+  const siemHealthUrl =
+    process.env.SIEM_HEALTH_URL?.trim() || 'http://127.0.0.1:4100/health';
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 800);
+  try {
+    const res = await fetch(siemHealthUrl, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (typeof data?.chatBackendEnabled === 'boolean') {
+      return data.chatBackendEnabled ? 'true' : 'false';
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
  * Read the raw kill switch key value from the configured backend store.
  * @param {string} key
  * @returns {Promise<string | null>}
@@ -106,23 +133,40 @@ async function readRawKillSwitchState(key) {
     return customReader(key);
   }
 
-  if (env.upstashRedisRestUrl && env.upstashRedisRestToken) {
-    return fetchUpstashKey(env.upstashRedisRestUrl, env.upstashRedisRestToken, key);
-  }
+  let redisVal = null;
 
-  // Fallback to standard Redis client only if REDIS_URL is explicitly configured and reachable
-  if (env.redisUrl) {
+  if (env.upstashRedisRestUrl && env.upstashRedisRestToken) {
+    try {
+      redisVal = await fetchUpstashKey(env.upstashRedisRestUrl, env.upstashRedisRestToken, key);
+    } catch {
+      redisVal = null;
+    }
+  } else if (env.redisUrl) {
     try {
       const redis = await connectRedis();
-      return await redis.get(key);
+      redisVal = await redis.get(key);
     } catch {
-      await resetRedis();
-      const redis = await connectRedis();
-      return await redis.get(key);
+      try {
+        await resetRedis();
+        const redis = await connectRedis();
+        redisVal = await redis.get(key);
+      } catch {
+        redisVal = null;
+      }
     }
   }
 
-  return null;
+  if (redisVal !== null && !parseKillSwitchValue(redisVal)) {
+    return 'false';
+  }
+
+  // Also check co-located SIEM Security API on 127.0.0.1:4100 in case Redis is down or unshared
+  const localSiemVal = await fetchLocalSiemKillSwitchState();
+  if (localSiemVal !== null && !parseKillSwitchValue(localSiemVal)) {
+    return 'false';
+  }
+
+  return redisVal ?? localSiemVal;
 }
 
 /**

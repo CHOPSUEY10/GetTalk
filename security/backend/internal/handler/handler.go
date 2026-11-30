@@ -87,11 +87,14 @@ func sanitizeClientErrorMessage(msg string) string {
 	return trimmed
 }
 
-// Health returns service readiness without exposing sensitive host details.
-func (h *Handler) Health(w http.ResponseWriter, _ *http.Request) {
+// Health returns service readiness and the current Chat Server Kill Switch boolean without exposing sensitive host details.
+func (h *Handler) Health(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":             "ok",
+		"chatBackendEnabled": h.IsBackendEnabled(r.Context()),
+	})
 }
 
 // ── Authentication Endpoints ─────────────────────────────────────────────────
