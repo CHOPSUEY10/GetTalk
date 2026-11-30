@@ -210,12 +210,6 @@
         class="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs"
       >
         <div>
-          <span class="text-slate-400 block">Redis State Key</span>
-          <span class="font-mono text-slate-200"
-            >{$settingsStore.killSwitch.key}</span
-          >
-        </div>
-        <div>
           <span class="text-slate-400 block">Last Updated</span>
           <span class="font-mono text-slate-200">
             {$settingsStore.killSwitch.updatedAt

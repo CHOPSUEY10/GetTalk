@@ -73,10 +73,10 @@ function createSettingsStore() {
               ks ??
               (is503
                 ? {
-                    enabled: false,
-                    key: 'siem:backend:enabled',
-                    updatedAt: new Date().toISOString(),
-                  }
+                  enabled: false,
+                  key: 'siem:backend:enabled',
+                  updatedAt: new Date().toISOString(),
+                }
                 : s.killSwitch),
             loading: false,
             error: err?.message || 'Failed to load telemetry settings',
@@ -132,18 +132,6 @@ function createSettingsStore() {
         }));
         throw err;
       }
-    },
-    markKillSwitchDisabled: () => {
-      update((s) => ({
-        ...s,
-        killSwitch: {
-          enabled: false,
-          key: s.killSwitch?.key || 'siem:backend:enabled',
-          reason: s.killSwitch?.reason,
-          updatedBy: s.killSwitch?.updatedBy,
-          updatedAt: new Date().toISOString(),
-        },
-      }));
     },
   };
 }
