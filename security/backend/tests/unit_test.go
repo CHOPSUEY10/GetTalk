@@ -552,5 +552,117 @@ func TestClearTelemetryEventsPurgesContaminatedData(t *testing.T) {
 	}
 }
 
+func TestLocalTimezoneParsingPreventsFutureShiftedTimestamps(t *testing.T) {
+	wib := time.FixedZone("WIB", 7*3600)
+	nowUTC := time.Date(2026, 11, 30, 2, 45, 0, 0, time.UTC) // 09:45:00 WIB
+
+	// 1. Nginx error.log uses local host time without timezone offset ("2026/11/30 09:44:50")
+	errLine := `2026/11/30 09:44:50 [crit] 1024#1024: *39895 SSL_do_handshake() failed (SSL: error:14209102:SSL routines:tls_early_post_process_client_hello:unsupported protocol) while SSL handshaking, client: 143.198.187.233, server: 0.0.0.0:443`
+	parsedErr := nginx.ParseErrorLogLineInLocation(errLine, nowUTC, wib)
+	if parsedErr == nil {
+		t.Fatal("expected nginx error log line to be parsed")
+	}
+
+	expectedUTC := time.Date(2026, 11, 30, 2, 44, 50, 0, time.UTC)
+	if !parsedErr.Timestamp.Equal(expectedUTC) {
+		t.Fatalf("expected UTC timestamp %s (09:44:50 WIB), got %s (WIB: %s)",
+			expectedUTC.Format(time.RFC3339),
+			parsedErr.Timestamp.Format(time.RFC3339),
+			parsedErr.Timestamp.In(wib).Format(time.RFC3339),
+		)
+	}
+
+	// Verify default ParseErrorLogLine uses host time.Local consistently
+	defaultParsed := nginx.ParseErrorLogLine(errLine, nowUTC)
+	expectedDefaultLocal, _ := time.ParseInLocation("2006/01/02 15:04:05", "2026/11/30 09:44:50", time.Local)
+	if defaultParsed == nil || !defaultParsed.Timestamp.Equal(expectedDefaultLocal.UTC()) {
+		t.Fatalf("expected ParseErrorLogLine to parse in time.Local (%s), got %+v", expectedDefaultLocal.UTC(), defaultParsed)
+	}
+
+	// 2. Firewalld syslog fallback ("Nov 30 09:44:50") also uses local host time without offset
+	syslogLine := "Nov 30 09:44:50 srv kernel: FINAL_REJECT: IN=eth0 OUT= SRC=203.0.113.45 DST=198.51.100.10 PROTO=TCP SPT=54321 DPT=22"
+	parsedFW := firewall.ParseFirewallLineInLocation(syslogLine, nowUTC, 5, wib)
+	if parsedFW == nil {
+		t.Fatal("expected syslog firewall line to be parsed")
+	}
+	if !parsedFW.Timestamp.Equal(expectedUTC) {
+		t.Fatalf("expected firewall syslog UTC timestamp %s, got %s", expectedUTC.Format(time.RFC3339), parsedFW.Timestamp.Format(time.RFC3339))
+	}
+}
+
+func TestPurgeMisparsedTelemetryEventsPreservesValidEvents(t *testing.T) {
+	ctx := context.Background()
+	repo := repository.NewMemoryRepository(nil)
+	now := time.Date(2026, 11, 30, 2, 48, 0, 0, time.UTC) // 09:48:00 WIB
+
+	seed := []models.TelemetryEvent{
+		{
+			ID:          "valid-http-1",
+			Source:      models.SourceNginx,
+			EventType:   "http_request",
+			SourceIP:    "198.51.100.11",
+			Severity:    models.SeverityInfo,
+			Fingerprint: "fp-valid-http-1",
+			OccurredAt:  now.Add(-2 * time.Minute),
+			EventData:   map[string]interface{}{"endpoint": "/api/messages", "status_code": 200},
+		},
+		{
+			ID:          "valid-fw-1",
+			Source:      models.SourceFirewalld,
+			EventType:   "connection_reject",
+			SourceIP:    "203.0.113.55",
+			Severity:    models.SeverityLow,
+			Fingerprint: "fp-valid-fw-1",
+			OccurredAt:  now.Add(-1 * time.Minute),
+			EventData:   map[string]interface{}{"destination_port": 22},
+		},
+		{
+			ID:          "misparsed-nginx-err-future",
+			Source:      models.SourceNginx,
+			EventType:   "nginx_error",
+			SourceIP:    "143.198.187.233",
+			Severity:    models.SeverityHigh,
+			Fingerprint: "fp-bad-nginx-err-1",
+			OccurredAt:  now.Add(7 * time.Hour), // 09:44 WIB wrongly stored as 09:44 UTC -> 16:44 WIB
+			EventData:   map[string]interface{}{"level": "crit", "message": "SSL_do_handshake() failed"},
+		},
+		{
+			ID:          "misparsed-fw-future",
+			Source:      models.SourceFirewalld,
+			EventType:   "packet_drop",
+			SourceIP:    "203.0.113.99",
+			Severity:    models.SeverityLow,
+			Fingerprint: "fp-bad-fw-future",
+			OccurredAt:  now.Add(6 * time.Hour),
+			EventData:   map[string]interface{}{"destination_port": 445},
+		},
+	}
+
+	if err := repo.SaveEventsBatch(ctx, seed); err != nil {
+		t.Fatalf("SaveEventsBatch failed: %v", err)
+	}
+
+	purged, err := repo.PurgeMisparsedTelemetryEvents(ctx, now)
+	if err != nil {
+		t.Fatalf("PurgeMisparsedTelemetryEvents failed: %v", err)
+	}
+	if purged != 2 {
+		t.Fatalf("expected 2 misparsed events purged, got %d", purged)
+	}
+
+	remaining, err := repo.ListEvents(ctx, models.EventFilter{Limit: 10})
+	if err != nil {
+		t.Fatalf("ListEvents failed: %v", err)
+	}
+	if remaining.Total != 2 {
+		t.Fatalf("expected 2 valid events preserved, got %d", remaining.Total)
+	}
+	for _, ev := range remaining.Items {
+		if ev.EventType == "nginx_error" || ev.OccurredAt.After(now) {
+			t.Fatalf("unexpected misparsed event remained after purge: %+v", ev)
+		}
+	}
+}
+
 
 

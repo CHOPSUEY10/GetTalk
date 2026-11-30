@@ -46,9 +46,16 @@ type ParsedFirewallEvent struct {
 	Fingerprint     string
 }
 
-// ParseFirewallLine parses a journald/kernel netfilter firewalld log entry into normalized fields.
+// ParseFirewallLine parses a journald/kernel netfilter firewalld log entry into normalized fields,
+// interpreting timezone-less syslog timestamps in the host's local timezone.
 // Returns nil if the line is not a firewall drop/reject log entry.
 func ParseFirewallLine(line string, now time.Time, dedupWindowSec int) *ParsedFirewallEvent {
+	return ParseFirewallLineInLocation(line, now, dedupWindowSec, time.Local)
+}
+
+// ParseFirewallLineInLocation parses a journald/kernel netfilter firewalld log entry using `loc`
+// for timezone-less syslog timestamps and normalizes the resulting Timestamp to UTC.
+func ParseFirewallLineInLocation(line string, now time.Time, dedupWindowSec int, loc *time.Location) *ParsedFirewallEvent {
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" {
 		return nil
@@ -65,14 +72,22 @@ func ParseFirewallLine(line string, now time.Time, dedupWindowSec int) *ParsedFi
 		return nil
 	}
 
+	if loc == nil {
+		loc = time.Local
+	}
 	ts := now.UTC()
 	if m := isoPrefixRegex.FindStringSubmatch(trimmed); len(m) == 3 {
 		if parsedTs, err := time.Parse(time.RFC3339, normalizeISOOffset(m[1])); err == nil {
 			ts = parsedTs.UTC()
 		}
 	} else if m := syslogTsRegex.FindStringSubmatch(trimmed); len(m) == 3 {
-		if parsedTs, err := time.Parse("Jan _2 15:04:05", m[1]); err == nil {
-			ts = time.Date(now.Year(), parsedTs.Month(), parsedTs.Day(), parsedTs.Hour(), parsedTs.Minute(), parsedTs.Second(), 0, time.UTC)
+		if parsedTs, err := time.ParseInLocation("Jan _2 15:04:05", m[1], loc); err == nil {
+			localNow := now.In(loc)
+			candidate := time.Date(localNow.Year(), parsedTs.Month(), parsedTs.Day(), parsedTs.Hour(), parsedTs.Minute(), parsedTs.Second(), 0, loc)
+			if candidate.After(localNow.Add(24 * time.Hour)) {
+				candidate = candidate.AddDate(-1, 0, 0)
+			}
+			ts = candidate.UTC()
 		}
 	}
 

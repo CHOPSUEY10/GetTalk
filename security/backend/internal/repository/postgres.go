@@ -46,7 +46,7 @@ func NewPostgresRepository(ctx context.Context, connString string) (*PostgresRep
 }
 
 func (p *PostgresRepository) applyOneTimeDataMigrations(ctx context.Context) error {
-	const q = `
+	const clearContaminatedQuery = `
 		WITH marker AS (
 			INSERT INTO ingestion_checkpoints (source_key, inode, byte_offset, last_timestamp, metadata, updated_at)
 			VALUES (
@@ -63,7 +63,32 @@ func (p *PostgresRepository) applyOneTimeDataMigrations(ctx context.Context) err
 		DELETE FROM telemetry_events
 		WHERE EXISTS (SELECT 1 FROM marker)
 	`
-	_, err := p.pool.Exec(ctx, q)
+	if _, err := p.pool.Exec(ctx, clearContaminatedQuery); err != nil {
+		return err
+	}
+
+	const purgeMisparsedTimezoneQuery = `
+		WITH marker AS (
+			INSERT INTO ingestion_checkpoints (source_key, inode, byte_offset, last_timestamp, metadata, updated_at)
+			VALUES (
+				'migration:000003_purge_misparsed_timezone_telemetry',
+				0,
+				0,
+				NOW(),
+				'{"reason": "purge_misparsed_local_timezone_nginx_error_and_future_events"}'::jsonb,
+				NOW()
+			)
+			ON CONFLICT (source_key) DO NOTHING
+			RETURNING source_key
+		)
+		DELETE FROM telemetry_events
+		WHERE EXISTS (SELECT 1 FROM marker)
+		  AND (
+		      (source = 'nginx' AND event_type = 'nginx_error')
+		      OR occurred_at > NOW() + INTERVAL '1 minute'
+		  )
+	`
+	_, err := p.pool.Exec(ctx, purgeMisparsedTimezoneQuery)
 	return err
 }
 
@@ -1073,6 +1098,20 @@ func (p *PostgresRepository) PurgeExpiredData(ctx context.Context, eventsCutoff,
 
 func (p *PostgresRepository) ClearTelemetryEvents(ctx context.Context) (int64, error) {
 	tag, err := p.pool.Exec(ctx, "DELETE FROM telemetry_events")
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+func (p *PostgresRepository) PurgeMisparsedTelemetryEvents(ctx context.Context, now time.Time) (int64, error) {
+	futureCutoff := now.UTC().Add(time.Minute)
+	const q = `
+		DELETE FROM telemetry_events
+		WHERE (source = 'nginx' AND event_type = 'nginx_error')
+		   OR occurred_at > $1
+	`
+	tag, err := p.pool.Exec(ctx, q, futureCutoff)
 	if err != nil {
 		return 0, err
 	}

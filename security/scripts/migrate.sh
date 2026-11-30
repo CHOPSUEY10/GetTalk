@@ -32,6 +32,11 @@ case "${ACTION}" in
         psql "${TELEMETRY_DATABASE_URL}" -v ON_ERROR_STOP=1 -c "DELETE FROM telemetry_events;"
         echo "[GetTalk Security] telemetry_events cleared successfully."
         ;;
+    purge-misparsed)
+        echo "[GetTalk Security] Purging misparsed nginx_error and future-shifted telemetry_events..."
+        psql "${TELEMETRY_DATABASE_URL}" -v ON_ERROR_STOP=1 -c "DELETE FROM telemetry_events WHERE (source = 'nginx' AND event_type = 'nginx_error') OR occurred_at > NOW() + INTERVAL '1 minute';"
+        echo "[GetTalk Security] Misparsed telemetry_events purged successfully."
+        ;;
     down)
         echo "[GetTalk Security] Rolling back migration 000002_clear_contaminated_telemetry_events.down.sql..."
         psql "${TELEMETRY_DATABASE_URL}" -v ON_ERROR_STOP=1 -f "${DB_DIR}/migrations/000002_clear_contaminated_telemetry_events.down.sql"
@@ -40,7 +45,7 @@ case "${ACTION}" in
         echo "[GetTalk Security] Rollback completed."
         ;;
     *)
-        echo "Usage: $0 [up|down|clear-events]" >&2
+        echo "Usage: $0 [up|down|clear-events|purge-misparsed]" >&2
         exit 1
         ;;
 esac

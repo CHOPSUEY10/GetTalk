@@ -28,9 +28,10 @@ import (
 
 func main() {
 	var (
-		configPath  = flag.String("config", "../configs/telemetry.yaml", "Path to telemetry.yaml configuration file")
-		mode        = flag.String("mode", "all", "Execution mode: all | api | collector")
-		clearEvents = flag.Bool("clear-events", false, "Clear all records in telemetry_events table and exit")
+		configPath           = flag.String("config", "../configs/telemetry.yaml", "Path to telemetry.yaml configuration file")
+		mode                 = flag.String("mode", "all", "Execution mode: all | api | collector")
+		clearEvents          = flag.Bool("clear-events", false, "Clear all records in telemetry_events table and exit")
+		purgeMisparsedEvents = flag.Bool("purge-misparsed-events", false, "Purge misparsed nginx_error and future-shifted telemetry_events records and exit")
 	)
 	flag.Parse()
 
@@ -89,6 +90,16 @@ func main() {
 			os.Exit(1)
 		}
 		logger.Info("cleared telemetry_events table successfully", "rows_deleted", deleted)
+		return
+	}
+
+	if *purgeMisparsedEvents {
+		deleted, err := repo.PurgeMisparsedTelemetryEvents(ctx, time.Now().UTC())
+		if err != nil {
+			logger.Error("failed to purge misparsed telemetry_events", "error", err.Error())
+			os.Exit(1)
+		}
+		logger.Info("purged misparsed telemetry_events successfully", "rows_deleted", deleted)
 		return
 	}
 

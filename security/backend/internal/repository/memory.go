@@ -973,6 +973,31 @@ func (m *MemoryRepository) ClearTelemetryEvents(_ context.Context) (int64, error
 	return removed, nil
 }
 
+func (m *MemoryRepository) PurgeMisparsedTelemetryEvents(_ context.Context, now time.Time) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	futureCutoff := now.UTC().Add(time.Minute)
+	var removed int64
+	kept := m.events[:0]
+	newFingers := make(map[string]bool, len(m.events))
+
+	for _, ev := range m.events {
+		isMisparsed := (ev.Source == models.SourceNginx && ev.EventType == "nginx_error") || ev.OccurredAt.After(futureCutoff)
+		if isMisparsed {
+			removed++
+			continue
+		}
+		kept = append(kept, ev)
+		if ev.Fingerprint != "" {
+			newFingers[ev.Fingerprint] = true
+		}
+	}
+	m.events = kept
+	m.fingerIndex = newFingers
+	return removed, nil
+}
+
 func paginateSlice[T any](items []T, limit, offset int, getID func(T) string) models.PaginatedResult[T] {
 	if limit <= 0 {
 		limit = 20

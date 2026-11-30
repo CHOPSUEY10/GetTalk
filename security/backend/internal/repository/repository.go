@@ -60,6 +60,7 @@ type Repository interface {
 	// Retention Policy Enforcement & Data Sanitization
 	PurgeExpiredData(ctx context.Context, eventsCutoff, metricsCutoff, alertsCutoff time.Time) (int64, error)
 	ClearTelemetryEvents(ctx context.Context) (int64, error)
+	PurgeMisparsedTelemetryEvents(ctx context.Context, now time.Time) (int64, error)
 
 	Close()
 }

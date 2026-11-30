@@ -128,6 +128,12 @@ func parseJSONAccessLine(line string, trustedProxies map[string]bool, trustRever
 	if raw.Timestamp != "" {
 		if parsed, err := time.Parse(time.RFC3339, raw.Timestamp); err == nil {
 			ts = parsed.UTC()
+		} else if parsed, err := time.Parse("02/Jan/2006:15:04:05 -0700", raw.Timestamp); err == nil {
+			ts = parsed.UTC()
+		} else if parsed, err := time.ParseInLocation("2006/01/02 15:04:05", raw.Timestamp, time.Local); err == nil {
+			ts = parsed.UTC()
+		} else if parsed, err := time.ParseInLocation("2006-01-02T15:04:05", raw.Timestamp, time.Local); err == nil {
+			ts = parsed.UTC()
 		}
 	}
 
@@ -222,8 +228,15 @@ func parseCombinedAccessLine(line string, now time.Time) (*ParsedAccessEvent, er
 	}, nil
 }
 
-// ParseErrorLogLine parses an Nginx error.log entry.
+// ParseErrorLogLine parses an Nginx error.log entry using the host's local timezone.
+// Nginx writes error.log timestamps ("YYYY/MM/DD HH:MM:SS") in local system time without an offset.
 func ParseErrorLogLine(line string, now time.Time) *ParsedErrorEvent {
+	return ParseErrorLogLineInLocation(line, now, time.Local)
+}
+
+// ParseErrorLogLineInLocation parses an Nginx error.log entry assuming `loc` for timezone-less timestamps
+// and normalizes the resulting Timestamp to UTC.
+func ParseErrorLogLineInLocation(line string, now time.Time, loc *time.Location) *ParsedErrorEvent {
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" {
 		return nil
@@ -234,8 +247,11 @@ func ParseErrorLogLine(line string, now time.Time) *ParsedErrorEvent {
 		return nil
 	}
 
+	if loc == nil {
+		loc = time.Local
+	}
 	ts := now.UTC()
-	if parsed, err := time.Parse("2006/01/02 15:04:05", m[1]); err == nil {
+	if parsed, err := time.ParseInLocation("2006/01/02 15:04:05", m[1], loc); err == nil {
 		ts = parsed.UTC()
 	}
 
