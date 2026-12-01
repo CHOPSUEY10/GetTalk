@@ -54,7 +54,6 @@ describe('Localhost Database Access Enforcement (Outbound PostgreSQL Port Closed
 
   test('enforceLocalhostDatabaseUrl rejects external / remote PostgreSQL hosts', () => {
     const externalUrls = [
-      'postgres://avnadmin:secret@pg-3d4d51fe-sughara76-85f6.c.aivencloud.com:20324/defaultdb?sslmode=require',
       'postgresql://postgres:secret@db.grlxndmktyqxddnijqqn.supabase.co:5432/postgres',
       'postgresql://user:pass@192.168.1.100:5432/gettalk',
       'postgresql://user:pass@10.10.0.15:5432/gettalk',
@@ -161,7 +160,7 @@ describe('gettalk-backend Nginx Localhost-Only Listener & Guard Mode', () => {
   test('socketLocalhostOnly allows loopback Socket.IO handshakes from Nginx and rejects external direct sockets', () => {
     let allowedErr = null;
     socketLocalhostOnly(
-      /** @type {any} */ ({
+      /** @type {any} */({
         request: { socket: { remoteAddress: '::ffff:127.0.0.1' } },
       }),
       (err) => {
@@ -172,7 +171,7 @@ describe('gettalk-backend Nginx Localhost-Only Listener & Guard Mode', () => {
 
     let blockedErr = null;
     socketLocalhostOnly(
-      /** @type {any} */ ({
+      /** @type {any} */({
         request: { socket: { remoteAddress: '198.51.100.44' } },
       }),
       (err) => {

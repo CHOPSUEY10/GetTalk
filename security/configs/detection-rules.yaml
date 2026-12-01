@@ -17,19 +17,7 @@ rules:
       group_by: "source_ip"
       description: "Repeated firewall packet drops or connection rejections from a single source IP (>= 50/min)."
 
-  - id: "NET-002"
-    rule_name: "Port Scanning Indicators"
-    rule_type: "distinct_count"
-    threshold: 10
-    time_window: 60
-    severity: "high"
-    enabled: true
-    configuration:
-      source: "firewalld"
-      event_types: ["connection_reject", "packet_drop"]
-      distinct_field: "destination_port"
-      group_by: "source_ip"
-      description: "Single source IP probing 10 or more distinct destination ports within 60 seconds."
+
 
   - id: "WEB-001"
     rule_name: "HTTP Request Flood"

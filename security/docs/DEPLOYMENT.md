@@ -15,7 +15,13 @@ CREATE USER telemetry_user WITH PASSWORD '<STRONG_RANDOM_PASSWORD>';
 CREATE DATABASE gettalk_security OWNER telemetry_user;
 ```
 
-Run the migration and default IDS rule seeds:
+Run the migration and default IDS rule seeds (when `TELEMETRY_DATABASE_URL` is not exported in the shell, `migrate.sh` verifies that `secadmin` belongs to `gettalk-sec-api`—adding it if needed—and reads `TELEMETRY_DATABASE_URL` directly from `/etc/gettalk-security/api.env`):
+
+```bash
+./security/scripts/migrate.sh up
+```
+
+Or with an explicit connection string override:
 
 ```bash
 export TELEMETRY_DATABASE_URL="postgresql://telemetry_user:<PASSWORD>@127.0.0.1:5432/gettalk_security?sslmode=disable"
